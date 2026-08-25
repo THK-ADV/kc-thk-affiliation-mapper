@@ -1,0 +1,9 @@
+<component name="libraryTable">
+  <library name="campus-affiliation-mapper">
+    <CLASSES>
+      <root url="jar://$PROJECT_DIR$/dist/campus-affiliation-mapper.jar!/" />
+    </CLASSES>
+    <JAVADOC />
+    <SOURCES />
+  </library>
+</component>
