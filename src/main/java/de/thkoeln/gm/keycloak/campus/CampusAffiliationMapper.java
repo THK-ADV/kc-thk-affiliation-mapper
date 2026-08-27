@@ -37,13 +37,8 @@ public final class CampusAffiliationMapper extends AbstractIdentityProviderMappe
 
   private static final Logger LOG = Logger.getLogger(CampusAffiliationMapper.class);
   private static final String[] COMPATIBLE_PROVIDERS = {SAMLIdentityProviderFactory.PROVIDER_ID};
-  private static final List<StudyProgramPattern> DEFAULT_STUDY_PROGRAM_PATTERNS =
-      CampusAffiliationParser.parseStudyProgramPatterns(
-          CampusAffiliationParser.DEFAULT_STUDY_PROGRAM_PATTERNS);
   private static final List<ProviderConfigProperty> CONFIG_PROPERTIES = createConfigProperties();
-  private volatile CachedStudyProgramPatterns cachedStudyProgramPatterns =
-      new CachedStudyProgramPatterns(
-          CampusAffiliationParser.DEFAULT_STUDY_PROGRAM_PATTERNS, DEFAULT_STUDY_PROGRAM_PATTERNS);
+  private volatile CachedStudyProgramPatterns cachedStudyProgramPatterns;
 
   @Override
   public String getId() {
@@ -132,24 +127,22 @@ public final class CampusAffiliationMapper extends AbstractIdentityProviderMappe
 
   private List<StudyProgramPattern> studyProgramPatterns(String configuration) {
     CachedStudyProgramPatterns cached = cachedStudyProgramPatterns;
-    if (cached.configuration().equals(configuration)) {
+    if (cached != null && cached.configuration().equals(configuration)) {
       return cached.patterns();
     }
 
+    List<StudyProgramPattern> patterns;
     try {
-      List<StudyProgramPattern> patterns =
-          CampusAffiliationParser.parseStudyProgramPatterns(configuration);
-      cachedStudyProgramPatterns = new CachedStudyProgramPatterns(configuration, patterns);
-      return patterns;
+      patterns = CampusAffiliationParser.parseStudyProgramPatterns(configuration);
     } catch (IllegalArgumentException exception) {
-      LOG.warnf(
+      LOG.errorf(
           exception,
-          "Invalid study program pattern configuration; using built-in defaults for mapper %s",
+          "Invalid study program pattern configuration; study programs will not be mapped by %s",
           PROVIDER_ID);
-      cachedStudyProgramPatterns =
-          new CachedStudyProgramPatterns(configuration, DEFAULT_STUDY_PROGRAM_PATTERNS);
-      return DEFAULT_STUDY_PROGRAM_PATTERNS;
+      patterns = List.of();
     }
+    cachedStudyProgramPatterns = new CachedStudyProgramPatterns(configuration, patterns);
+    return patterns;
   }
 
   private static List<String> findAttributeValues(
@@ -230,7 +223,6 @@ public final class CampusAffiliationMapper extends AbstractIdentityProviderMappe
     writer.accept(prefix + "po", data.poNumbers());
     writer.accept(prefix + "semester", data.semesters());
     writer.accept(prefix + "specialization", data.specializations());
-    writer.accept(prefix + "scope", data.scopes());
   }
 
   private static void synchronizeRoles(
@@ -282,7 +274,7 @@ public final class CampusAffiliationMapper extends AbstractIdentityProviderMappe
             DERIVED_ATTRIBUTE_PREFIX,
             "Derived attribute prefix",
             "Prefix for affiliation-type, study-program, study-program-name, degree, po, semester,"
-                + " specialization and scope.",
+                + " and specialization.",
             ProviderConfigProperty.STRING_TYPE,
             DEFAULT_ATTRIBUTE_PREFIX,
             false,
@@ -301,7 +293,7 @@ public final class CampusAffiliationMapper extends AbstractIdentityProviderMappe
             "One CODE|DISPLAY_NAME=REGEX rule per line. Regexes are matched case-insensitively"
                 + " against the complete scope.",
             ProviderConfigProperty.TEXT_TYPE,
-            CampusAffiliationParser.DEFAULT_STUDY_PROGRAM_PATTERNS,
+            null,
             false,
             true));
   }
@@ -319,10 +311,7 @@ public final class CampusAffiliationMapper extends AbstractIdentityProviderMappe
           valueOrDefault(config, RAW_USER_ATTRIBUTE, DEFAULT_RAW_USER_ATTRIBUTE),
           valueOrDefault(config, DERIVED_ATTRIBUTE_PREFIX, DEFAULT_ATTRIBUTE_PREFIX),
           valueOrDefault(config, ROLE_PREFIX, DEFAULT_ROLE_PREFIX),
-          valueOrDefault(
-              config,
-              STUDY_PROGRAM_PATTERNS,
-              CampusAffiliationParser.DEFAULT_STUDY_PROGRAM_PATTERNS));
+          valueOrDefault(config, STUDY_PROGRAM_PATTERNS, ""));
     }
 
     private static String valueOrDefault(

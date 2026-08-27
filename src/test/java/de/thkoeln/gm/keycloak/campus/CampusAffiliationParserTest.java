@@ -8,9 +8,18 @@ import org.junit.jupiter.api.Test;
 
 class CampusAffiliationParserTest {
 
+  static final String STUDY_PROGRAM_PATTERN_CONFIGURATION =
+      """
+      IFB|Informatik=(^|\\.)IFB(\\.|$)
+      MIB|Medieninformatik=(^|\\.)MIB(\\.|$)
+      MIM|Medieninformatik=(^|\\.)MIM(\\.|$)
+      DSS|Digital Sciences=(^|\\.)DSS(\\.|$)
+      ITM|IT-Management=(^|\\.)ITM(\\.|$)
+      WII|Wirtschaftsinformatik=(^|\\.)WII(\\.|$)
+      """;
+
   private final List<StudyProgramPattern> studyProgramPatterns =
-      CampusAffiliationParser.parseStudyProgramPatterns(
-          CampusAffiliationParser.DEFAULT_STUDY_PROGRAM_PATTERNS);
+      CampusAffiliationParser.parseStudyProgramPatterns(STUDY_PROGRAM_PATTERN_CONFIGURATION);
 
   @Test
   void parsesComputerScienceBachelorPo2InSemesterSeven() {
@@ -114,5 +123,9 @@ class CampusAffiliationParserTest {
             () -> CampusAffiliationParser.parseStudyProgramPatterns("IFB=(^|\\.)IFB(\\.|$)"))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("CODE|DISPLAY_NAME=REGEX");
+
+    assertThatThrownBy(() -> CampusAffiliationParser.parseStudyProgramPatterns(""))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("At least one study program pattern");
   }
 }

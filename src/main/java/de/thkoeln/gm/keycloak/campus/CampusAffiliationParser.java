@@ -11,30 +11,20 @@ import java.util.regex.Pattern;
 
 final class CampusAffiliationParser {
 
-  public static final Set<String> SUPPORTED_AFFILIATIONS =
+  static final Set<String> SUPPORTED_AFFILIATIONS =
       Set.of("student", "professor", "employee", "staff", "assistant", "member", "faculty");
-
-  public static final String DEFAULT_STUDY_PROGRAM_PATTERNS =
-      """
-      IFB|Informatik=(^|\\.)IFB(\\.|$)
-      MIB|Medieninformatik=(^|\\.)MIB(\\.|$)
-      MIM|Medieninformatik=(^|\\.)MIM(\\.|$)
-      DSS|Digital Sciences=(^|\\.)DSS(\\.|$)
-      ITM|IT-Management=(^|\\.)ITM(\\.|$)
-      WII|Wirtschaftsinformatik=(^|\\.)WII(\\.|$)
-      """
-          .strip();
 
   private static final Pattern DEGREE_PATTERN =
       Pattern.compile("^(BA|MA)(?:-(\\d+))?$", Pattern.CASE_INSENSITIVE);
   private static final Pattern SEMESTER_PATTERN =
       Pattern.compile("^(\\d+|x\\d+)$", Pattern.CASE_INSENSITIVE);
   private static final Pattern SCOPE_SEPARATOR_PATTERN = Pattern.compile("\\.");
-  private static final Set<String> SUPPORTED_SPECIALIZATIONS = Set.of("SOA");
+  private static final Pattern STUDY_PROGRAM_RULE_PATTERN =
+      Pattern.compile("([^|=]+)\\|([^|=]+)=(.+)");
 
   private CampusAffiliationParser() {}
 
-  public static CampusAffiliationData parse(
+  static CampusAffiliationData parse(
       Collection<String> rawValues, List<StudyProgramPattern> studyProgramPatterns) {
     LinkedHashSet<String> rawAffiliations = new LinkedHashSet<>();
     LinkedHashSet<String> affiliationTypes = new LinkedHashSet<>();
@@ -44,11 +34,6 @@ final class CampusAffiliationParser {
     LinkedHashSet<String> poNumbers = new LinkedHashSet<>();
     LinkedHashSet<String> semesters = new LinkedHashSet<>();
     LinkedHashSet<String> specializations = new LinkedHashSet<>();
-    LinkedHashSet<String> scopes = new LinkedHashSet<>();
-
-    if (rawValues == null) {
-      rawValues = List.of();
-    }
 
     for (String rawValue : rawValues) {
       if (rawValue == null || rawValue.isBlank()) {
@@ -78,8 +63,6 @@ final class CampusAffiliationParser {
       }
 
       affiliationTypes.add(type);
-      scopes.add(scope);
-
       if (!"student".equals(type)) {
         continue;
       }
@@ -96,40 +79,29 @@ final class CampusAffiliationParser {
         List.copyOf(degrees),
         List.copyOf(poNumbers),
         List.copyOf(semesters),
-        List.copyOf(specializations),
-        List.copyOf(scopes));
+        List.copyOf(specializations));
   }
 
-  public static List<StudyProgramPattern> parseStudyProgramPatterns(String configuration) {
-    String effectiveConfiguration =
-        configuration == null || configuration.isBlank()
-            ? DEFAULT_STUDY_PROGRAM_PATTERNS
-            : configuration;
+  static List<StudyProgramPattern> parseStudyProgramPatterns(String configuration) {
     List<StudyProgramPattern> patterns = new ArrayList<>();
 
-    for (String line : effectiveConfiguration.lines().toList()) {
+    for (String line : (configuration == null ? "" : configuration).lines().toList()) {
       String trimmed = line.trim();
       if (trimmed.isEmpty() || trimmed.startsWith("#")) {
         continue;
       }
 
-      int separator = trimmed.indexOf('=');
-      int displayNameSeparator = trimmed.indexOf('|');
-      if (displayNameSeparator <= 0
-          || displayNameSeparator == separator - 1
-          || displayNameSeparator != trimmed.lastIndexOf('|', separator)
-          || separator <= displayNameSeparator
-          || separator == trimmed.length() - 1) {
+      Matcher rule = STUDY_PROGRAM_RULE_PATTERN.matcher(trimmed);
+      if (!rule.matches()) {
         throw new IllegalArgumentException(
             "Invalid study program pattern '" + trimmed + "'; expected CODE|DISPLAY_NAME=REGEX");
       }
 
-      String code = trimmed.substring(0, displayNameSeparator).trim();
-      String displayName = trimmed.substring(displayNameSeparator + 1, separator).trim();
-      String regex = trimmed.substring(separator + 1).trim();
       patterns.add(
           new StudyProgramPattern(
-              code, displayName, Pattern.compile(regex, Pattern.CASE_INSENSITIVE)));
+              rule.group(1).trim(),
+              rule.group(2).trim(),
+              Pattern.compile(rule.group(3).trim(), Pattern.CASE_INSENSITIVE)));
     }
 
     if (patterns.isEmpty()) {
@@ -169,7 +141,7 @@ final class CampusAffiliationParser {
         }
       }
 
-      if (SUPPORTED_SPECIALIZATIONS.contains(normalizedComponent)) {
+      if ("SOA".equals(normalizedComponent)) {
         specializations.add(normalizedComponent);
       }
 
@@ -183,9 +155,6 @@ final class CampusAffiliationParser {
   }
 
   private static String normalizeSemester(String semester) {
-    if (semester.regionMatches(true, 0, "x", 0, 1)) {
-      return ">" + semester.substring(1);
-    }
-    return semester;
+    return semester.regionMatches(true, 0, "x", 0, 1) ? ">" + semester.substring(1) : semester;
   }
 }

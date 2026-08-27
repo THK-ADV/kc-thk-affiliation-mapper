@@ -2,7 +2,7 @@
 
 ## Zweck
 
-Der Mapper verarbeitet das mehrwertige SAML-Attribut `edupersonsopedtest` beim Login über einen Keycloak Identity Provider. Er speichert die gelieferten Campus-Zugehörigkeiten und leitet daraus Keycloak-Userattribute für Zugehörigkeit, Studiengang, Abschluss, Prüfungsordnung, Fachsemester, Vertiefung und organisatorischen Scope ab. Für unterstützte Zugehörigkeiten synchronisiert er ausserdem passende Realm-Rollen wie `campus-student` oder `campus-employee`.
+Der Mapper verarbeitet das mehrwertige SAML-Attribut `edupersonsopedtest` beim Login über einen Keycloak Identity Provider. Er speichert die gelieferten Campus-Zugehörigkeiten und leitet daraus Keycloak-Userattribute für Zugehörigkeit, Studiengang, Abschluss, Prüfungsordnung, Fachsemester und Vertiefung ab. Für unterstützte Zugehörigkeiten synchronisiert er ausserdem passende Realm-Rollen wie `campus-student` oder `campus-employee`.
 
 Beispiel für einen gelieferten Wert:
 
@@ -21,7 +21,6 @@ campus-degree               = MA
 campus-po                   = 1
 campus-semester             = 3
 campus-specialization       = SOA
-campus-scope                = R.3.MA-1.SOA.DSS.F10.FHK
 Realm-Rolle                 = campus-student
 ```
 
@@ -36,5 +35,5 @@ mvn clean verify
 Die fertige JAR liegt anschliessend unter:
 
 ```text
-target/campus-affiliation-mapper-1.0.1-SNAPSHOT.jar
+target/campus-affiliation-mapper-1.0.2-SNAPSHOT.jar
 ```

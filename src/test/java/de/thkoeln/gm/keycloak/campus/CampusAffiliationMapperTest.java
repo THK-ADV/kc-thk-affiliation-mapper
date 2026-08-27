@@ -34,6 +34,11 @@ import org.keycloak.models.UserModel;
 
 class CampusAffiliationMapperTest {
 
+  private static final Map<String, String> MAPPER_CONFIG =
+      Map.of(
+          CampusAffiliationMapper.STUDY_PROGRAM_PATTERNS,
+          CampusAffiliationParserTest.STUDY_PROGRAM_PATTERN_CONFIGURATION);
+
   @Test
   void exposesSamlMapperMetadata() {
     CampusAffiliationMapper mapper = new CampusAffiliationMapper();
@@ -49,6 +54,8 @@ class CampusAffiliationMapperTest {
             CampusAffiliationMapper.DERIVED_ATTRIBUTE_PREFIX,
             CampusAffiliationMapper.ROLE_PREFIX,
             CampusAffiliationMapper.STUDY_PROGRAM_PATTERNS);
+    assertThat(mapper.getConfigProperties().get(4).isRequired()).isTrue();
+    assertThat(mapper.getConfigProperties().get(4).getDefaultValue()).isNull();
   }
 
   @Test
@@ -70,22 +77,12 @@ class CampusAffiliationMapperTest {
     UserModel user = mock(UserModel.class);
 
     AssertionType assertion =
-        new AssertionType(
-            "assertion-id",
-            DatatypeFactory.newInstance().newXMLGregorianCalendar("2026-08-25T13:00:00Z"));
-    AttributeType attribute = new AttributeType("edupersonsopedtest");
-    attribute.setFriendlyName("Identity");
-    attribute.addAttributeValue("student@R.7.BA-2.IFB.IFB.F10.FHK");
-    attribute.addAttributeValue("assistant@INF.F10.FHK");
-    attribute.addAttributeValue("member@FHK");
-    AttributeStatementType statement = new AttributeStatementType();
-    statement.addAttribute(new AttributeStatementType.ASTChoiceType(attribute));
-    assertion.addStatement(statement);
+        samlAssertion("student@R.7.BA-2.IFB.IFB.F10.FHK", "assistant@INF.F10.FHK", "member@FHK");
 
     Map<String, Object> contextData = new HashMap<>();
     contextData.put(SAMLEndpoint.SAML_ASSERTION, assertion);
     when(context.getContextData()).thenReturn(contextData);
-    when(mapperModel.getConfig()).thenReturn(Map.of());
+    when(mapperModel.getConfig()).thenReturn(MAPPER_CONFIG);
 
     List<List<String>> brokerAttributeValues = new ArrayList<>();
     doAnswer(
@@ -115,13 +112,12 @@ class CampusAffiliationMapperTest {
     verify(user)
         .setAttribute(
             "campus-affiliation",
-            java.util.List.of(
-                "student@R.7.BA-2.IFB.IFB.F10.FHK", "assistant@INF.F10.FHK", "member@FHK"));
-    verify(user).setAttribute("campus-study-program", java.util.List.of("IFB"));
-    verify(user).setAttribute("campus-study-program-name", java.util.List.of("Informatik"));
-    verify(user).setAttribute("campus-degree", java.util.List.of("BA"));
-    verify(user).setAttribute("campus-po", java.util.List.of("2"));
-    verify(user).setAttribute("campus-semester", java.util.List.of("7"));
+            List.of("student@R.7.BA-2.IFB.IFB.F10.FHK", "assistant@INF.F10.FHK", "member@FHK"));
+    verify(user).setAttribute("campus-study-program", List.of("IFB"));
+    verify(user).setAttribute("campus-study-program-name", List.of("Informatik"));
+    verify(user).setAttribute("campus-degree", List.of("BA"));
+    verify(user).setAttribute("campus-po", List.of("2"));
+    verify(user).setAttribute("campus-semester", List.of("7"));
 
     verify(user).grantRole(roles.get("student"));
     verify(user).grantRole(roles.get("assistant"));
@@ -160,21 +156,12 @@ class CampusAffiliationMapperTest {
     UserModel user = mock(UserModel.class);
     RoleModel studentRole = mock(RoleModel.class);
 
-    AssertionType assertion =
-        new AssertionType(
-            "assertion-" + (studyProgram == null ? "unknown" : studyProgram),
-            DatatypeFactory.newInstance().newXMLGregorianCalendar("2026-08-25T13:00:00Z"));
-    AttributeType attribute = new AttributeType("edupersonsopedtest");
-    attribute.setFriendlyName("Identity");
-    attribute.addAttributeValue(rawAffiliation);
-    AttributeStatementType statement = new AttributeStatementType();
-    statement.addAttribute(new AttributeStatementType.ASTChoiceType(attribute));
-    assertion.addStatement(statement);
+    AssertionType assertion = samlAssertion(rawAffiliation);
 
     Map<String, Object> contextData = new HashMap<>();
     contextData.put(SAMLEndpoint.SAML_ASSERTION, assertion);
     when(context.getContextData()).thenReturn(contextData);
-    when(mapperModel.getConfig()).thenReturn(Map.of());
+    when(mapperModel.getConfig()).thenReturn(MAPPER_CONFIG);
     when(realm.getRole("campus-student")).thenReturn(studentRole);
 
     Map<String, List<String>> mappedAttributes = new HashMap<>();
@@ -197,7 +184,6 @@ class CampusAffiliationMapperTest {
 
     mapper.importNewUser(null, realm, user, mapperModel, context);
 
-    String scope = rawAffiliation.substring(rawAffiliation.indexOf('@') + 1);
     Map<String, List<String>> expectedAttributes =
         new HashMap<>(
             Map.of(
@@ -205,8 +191,7 @@ class CampusAffiliationMapperTest {
                 "campus-affiliation-type", List.of("student"),
                 "campus-degree", List.of(degree),
                 "campus-po", List.of(po),
-                "campus-semester", List.of(semester),
-                "campus-scope", List.of(scope)));
+                "campus-semester", List.of(semester)));
     if (studyProgram != null) {
       expectedAttributes.put("campus-study-program", List.of(studyProgram));
       expectedAttributes.put("campus-study-program-name", List.of(studyProgramName));
@@ -219,6 +204,22 @@ class CampusAffiliationMapperTest {
         .as(description)
         .containsExactlyInAnyOrderEntriesOf(expectedAttributes);
     verify(user).grantRole(studentRole);
+  }
+
+  private static AssertionType samlAssertion(String... affiliations) throws Exception {
+    AssertionType assertion =
+        new AssertionType(
+            "assertion-id",
+            DatatypeFactory.newInstance().newXMLGregorianCalendar("2026-08-25T13:00:00Z"));
+    AttributeType attribute = new AttributeType("edupersonsopedtest");
+    attribute.setFriendlyName("Identity");
+    for (String affiliation : affiliations) {
+      attribute.addAttributeValue(affiliation);
+    }
+    AttributeStatementType statement = new AttributeStatementType();
+    statement.addAttribute(new AttributeStatementType.ASTChoiceType(attribute));
+    assertion.addStatement(statement);
+    return assertion;
   }
 
   private static Stream<Arguments> studyProgramExamples() {
