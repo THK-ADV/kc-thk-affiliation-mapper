@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +21,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.keycloak.broker.provider.BrokeredIdentityContext;
+import org.keycloak.broker.provider.DefaultDataMarshaller;
 import org.keycloak.broker.saml.SAMLEndpoint;
 import org.keycloak.broker.saml.SAMLIdentityProviderFactory;
 import org.keycloak.dom.saml.v2.assertion.AssertionType;
@@ -85,6 +87,15 @@ class CampusAffiliationMapperTest {
     when(context.getContextData()).thenReturn(contextData);
     when(mapperModel.getConfig()).thenReturn(Map.of());
 
+    List<List<String>> brokerAttributeValues = new ArrayList<>();
+    doAnswer(
+            invocation -> {
+              brokerAttributeValues.add(invocation.getArgument(1));
+              return null;
+            })
+        .when(context)
+        .setUserAttribute(anyString(), anyList());
+
     Map<String, RoleModel> roles = new HashMap<>();
     for (String affiliation : CampusAffiliationParser.SUPPORTED_AFFILIATIONS) {
       RoleModel role = mock(RoleModel.class);
@@ -93,6 +104,12 @@ class CampusAffiliationMapperTest {
     }
 
     mapper.preprocessFederatedIdentity(null, realm, mapperModel, context);
+
+    assertThat(contextData).containsOnlyKeys(SAMLEndpoint.SAML_ASSERTION);
+    assertThat(brokerAttributeValues)
+        .isNotEmpty()
+        .allSatisfy(CampusAffiliationMapperTest::assertBrokerAttributeCanBeDeserialized);
+
     mapper.importNewUser(null, realm, user, mapperModel, context);
 
     verify(user)
@@ -113,6 +130,15 @@ class CampusAffiliationMapperTest {
     verify(user).deleteRoleMapping(roles.get("employee"));
     verify(user).deleteRoleMapping(roles.get("staff"));
     verify(user).deleteRoleMapping(roles.get("faculty"));
+  }
+
+  private static void assertBrokerAttributeCanBeDeserialized(List<String> values) {
+    assertThat(values).isExactlyInstanceOf(ArrayList.class);
+    DefaultDataMarshaller marshaller = new DefaultDataMarshaller();
+    String serialized = marshaller.serialize(values);
+    Object deserialized = marshaller.deserialize(serialized, ArrayList.class);
+
+    assertThat(deserialized).isEqualTo(values);
   }
 
   @ParameterizedTest(name = "{0}")

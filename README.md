@@ -36,5 +36,5 @@ mvn clean verify
 Die fertige JAR liegt anschliessend unter:
 
 ```text
-target/campus-affiliation-mapper-1.0.0-SNAPSHOT.jar
+target/campus-affiliation-mapper-1.0.1-SNAPSHOT.jar
 ```

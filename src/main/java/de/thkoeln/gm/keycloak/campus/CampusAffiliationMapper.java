@@ -1,5 +1,6 @@
 package de.thkoeln.gm.keycloak.campus;
 
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -35,8 +36,6 @@ public final class CampusAffiliationMapper extends AbstractIdentityProviderMappe
   public static final String DEFAULT_ROLE_PREFIX = "campus-";
 
   private static final Logger LOG = Logger.getLogger(CampusAffiliationMapper.class);
-  private static final String PARSED_DATA_KEY_PREFIX =
-      CampusAffiliationMapper.class.getName() + ".";
   private static final String[] COMPATIBLE_PROVIDERS = {SAMLIdentityProviderFactory.PROVIDER_ID};
   private static final List<StudyProgramPattern> DEFAULT_STUDY_PROGRAM_PATTERNS =
       CampusAffiliationParser.parseStudyProgramPatterns(
@@ -90,7 +89,6 @@ public final class CampusAffiliationMapper extends AbstractIdentityProviderMappe
       BrokeredIdentityContext context) {
     MapperConfiguration configuration = MapperConfiguration.from(mapperModel.getConfig());
     CampusAffiliationData data = parseContext(context, configuration);
-    context.getContextData().put(parsedDataKey(mapperModel), data);
     writeContextAttributes(context, configuration, data);
   }
 
@@ -120,17 +118,9 @@ public final class CampusAffiliationMapper extends AbstractIdentityProviderMappe
       IdentityProviderMapperModel mapperModel,
       BrokeredIdentityContext context) {
     MapperConfiguration configuration = MapperConfiguration.from(mapperModel.getConfig());
-    Object cachedData = context.getContextData().get(parsedDataKey(mapperModel));
-    CampusAffiliationData data =
-        cachedData instanceof CampusAffiliationData parsedData
-            ? parsedData
-            : parseContext(context, configuration);
+    CampusAffiliationData data = parseContext(context, configuration);
     writeUserAttributes(user, configuration, data);
     synchronizeRoles(realm, user, context, configuration, data);
-  }
-
-  private static String parsedDataKey(IdentityProviderMapperModel mapperModel) {
-    return PARSED_DATA_KEY_PREFIX + mapperModel.getId();
   }
 
   private CampusAffiliationData parseContext(
@@ -208,7 +198,7 @@ public final class CampusAffiliationMapper extends AbstractIdentityProviderMappe
           if (values.isEmpty()) {
             context.removeUserAttribute(name);
           } else {
-            context.setUserAttribute(name, values);
+            context.setUserAttribute(name, new ArrayList<>(values));
           }
         });
   }
