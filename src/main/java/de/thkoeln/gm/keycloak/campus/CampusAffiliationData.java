@@ -9,5 +9,5 @@ record CampusAffiliationData(
     List<String> studyProgramNames,
     List<String> degrees,
     List<String> poNumbers,
-    List<String> semesters,
+    List<Integer> semesters,
     List<String> specializations) {}

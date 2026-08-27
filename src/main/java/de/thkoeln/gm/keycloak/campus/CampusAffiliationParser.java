@@ -1,5 +1,6 @@
 package de.thkoeln.gm.keycloak.campus;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
@@ -32,7 +33,7 @@ final class CampusAffiliationParser {
     LinkedHashSet<String> studyProgramNames = new LinkedHashSet<>();
     LinkedHashSet<String> degrees = new LinkedHashSet<>();
     LinkedHashSet<String> poNumbers = new LinkedHashSet<>();
-    LinkedHashSet<String> semesters = new LinkedHashSet<>();
+    LinkedHashSet<Integer> semesters = new LinkedHashSet<>();
     LinkedHashSet<String> specializations = new LinkedHashSet<>();
 
     for (String rawValue : rawValues) {
@@ -127,7 +128,7 @@ final class CampusAffiliationParser {
       String[] components,
       Set<String> degrees,
       Set<String> poNumbers,
-      Set<String> semesters,
+      Set<Integer> semesters,
       Set<String> specializations) {
     for (int index = 0; index < components.length; index++) {
       String component = components[index];
@@ -154,7 +155,8 @@ final class CampusAffiliationParser {
     }
   }
 
-  private static String normalizeSemester(String semester) {
-    return semester.regionMatches(true, 0, "x", 0, 1) ? ">" + semester.substring(1) : semester;
+  private static int normalizeSemester(String semester) {
+    String value = semester.regionMatches(true, 0, "x", 0, 1) ? semester.substring(1) : semester;
+    return new BigInteger(value).min(BigInteger.valueOf(9)).intValue();
   }
 }

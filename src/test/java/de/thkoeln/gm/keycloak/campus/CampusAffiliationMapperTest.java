@@ -77,7 +77,7 @@ class CampusAffiliationMapperTest {
     UserModel user = mock(UserModel.class);
 
     AssertionType assertion =
-        samlAssertion("student@R.7.BA-2.IFB.IFB.F10.FHK", "assistant@INF.F10.FHK", "member@FHK");
+        samlAssertion("student@R.x9.BA-2.IFB.IFB.F10.FHK", "assistant@INF.F10.FHK", "member@FHK");
 
     Map<String, Object> contextData = new HashMap<>();
     contextData.put(SAMLEndpoint.SAML_ASSERTION, assertion);
@@ -112,12 +112,15 @@ class CampusAffiliationMapperTest {
     verify(user)
         .setAttribute(
             "campus-affiliation",
-            List.of("student@R.7.BA-2.IFB.IFB.F10.FHK", "assistant@INF.F10.FHK", "member@FHK"));
+            List.of(
+                "student@R.x9.BA-2.IFB.IFB.F10.FHK",
+                "assistant@INF.F10.FHK",
+                "member@FHK"));
     verify(user).setAttribute("campus-study-program", List.of("IFB"));
     verify(user).setAttribute("campus-study-program-name", List.of("Informatik"));
     verify(user).setAttribute("campus-degree", List.of("BA"));
     verify(user).setAttribute("campus-po", List.of("2"));
-    verify(user).setAttribute("campus-semester", List.of("7"));
+    verify(user).setAttribute("campus-semester", List.of("9"));
 
     verify(user).grantRole(roles.get("student"));
     verify(user).grantRole(roles.get("assistant"));

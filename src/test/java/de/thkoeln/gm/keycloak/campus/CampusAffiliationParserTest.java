@@ -47,7 +47,7 @@ class CampusAffiliationParserTest {
     assertThat(data.studyProgramNames()).containsExactly("Informatik");
     assertThat(data.degrees()).containsExactly("BA");
     assertThat(data.poNumbers()).containsExactly("2");
-    assertThat(data.semesters()).containsExactly("7");
+    assertThat(data.semesters()).containsExactly(7);
     assertThat(data.rawAffiliations()).contains("student1@F10.FHK", "student1@FHK");
     assertThat(data.affiliationTypes()).doesNotContain("student1");
   }
@@ -69,7 +69,7 @@ class CampusAffiliationParserTest {
     assertThat(data.studyProgramNames()).containsExactly("Medieninformatik");
     assertThat(data.degrees()).containsExactly("BA");
     assertThat(data.poNumbers()).containsExactly("4");
-    assertThat(data.semesters()).containsExactly(">9");
+    assertThat(data.semesters()).containsExactly(9);
   }
 
   @Test

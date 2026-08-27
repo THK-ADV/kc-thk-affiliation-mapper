@@ -221,7 +221,7 @@ public final class CampusAffiliationMapper extends AbstractIdentityProviderMappe
     writer.accept(prefix + "study-program-name", data.studyProgramNames());
     writer.accept(prefix + "degree", data.degrees());
     writer.accept(prefix + "po", data.poNumbers());
-    writer.accept(prefix + "semester", data.semesters());
+    writer.accept(prefix + "semester", data.semesters().stream().map(String::valueOf).toList());
     writer.accept(prefix + "specialization", data.specializations());
   }
 
