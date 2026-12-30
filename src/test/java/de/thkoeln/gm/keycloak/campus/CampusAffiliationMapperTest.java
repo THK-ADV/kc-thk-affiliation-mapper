@@ -1,10 +1,16 @@
 package de.thkoeln.gm.keycloak.campus;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -19,7 +25,9 @@ import javax.xml.datatype.DatatypeFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.keycloak.broker.provider.BrokeredIdentityContext;
 import org.keycloak.broker.provider.DefaultDataMarshaller;
 import org.keycloak.broker.saml.SAMLEndpoint;
@@ -28,9 +36,12 @@ import org.keycloak.dom.saml.v2.assertion.AssertionType;
 import org.keycloak.dom.saml.v2.assertion.AttributeStatementType;
 import org.keycloak.dom.saml.v2.assertion.AttributeType;
 import org.keycloak.models.IdentityProviderMapperModel;
+import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.RoleModel;
 import org.keycloak.models.UserModel;
+import org.keycloak.models.cache.CachedUserModel;
+import org.mockito.InOrder;
 
 class CampusAffiliationMapperTest {
 
@@ -71,10 +82,12 @@ class CampusAffiliationMapperTest {
   @Test
   void synchronizesAttributesAndRolesFromSamlAssertion() throws Exception {
     CampusAffiliationMapper mapper = new CampusAffiliationMapper();
+    KeycloakSession session = mock(KeycloakSession.class);
     BrokeredIdentityContext context = mock(BrokeredIdentityContext.class);
     IdentityProviderMapperModel mapperModel = mock(IdentityProviderMapperModel.class);
     RealmModel realm = mock(RealmModel.class);
     UserModel user = mock(UserModel.class);
+    when(user.getId()).thenReturn("user-id");
 
     AssertionType assertion =
         samlAssertion("student@R.x9.BA-2.IFB.IFB.F10.FHK", "assistant@INF.F10.FHK", "member@FHK");
@@ -96,18 +109,26 @@ class CampusAffiliationMapperTest {
     Map<String, RoleModel> roles = new HashMap<>();
     for (String affiliation : CampusAffiliationParser.SUPPORTED_AFFILIATIONS) {
       RoleModel role = mock(RoleModel.class);
+      when(role.getId()).thenReturn(affiliation + "-id");
       roles.put(affiliation, role);
       when(realm.getRole("campus-" + affiliation)).thenReturn(role);
     }
+    when(user.getRoleMappingsStream())
+        .thenReturn(
+            Stream.of(
+                roles.get("student"),
+                roles.get("professor"),
+                roles.get("employee"),
+                roles.get("staff")));
 
-    mapper.preprocessFederatedIdentity(null, realm, mapperModel, context);
+    mapper.preprocessFederatedIdentity(session, realm, mapperModel, context);
 
     assertThat(contextData).containsOnlyKeys(SAMLEndpoint.SAML_ASSERTION);
     assertThat(brokerAttributeValues)
         .isNotEmpty()
         .allSatisfy(CampusAffiliationMapperTest::assertBrokerAttributeCanBeDeserialized);
 
-    mapper.importNewUser(null, realm, user, mapperModel, context);
+    mapper.importNewUser(session, realm, user, mapperModel, context);
 
     verify(user)
         .setAttribute(
@@ -122,13 +143,221 @@ class CampusAffiliationMapperTest {
     verify(user).setAttribute("campus-po", List.of("2"));
     verify(user).setAttribute("campus-semester", List.of("9"));
 
-    verify(user).grantRole(roles.get("student"));
     verify(user).grantRole(roles.get("assistant"));
     verify(user).grantRole(roles.get("member"));
+    verify(user, never()).grantRole(roles.get("student"));
     verify(user).deleteRoleMapping(roles.get("professor"));
     verify(user).deleteRoleMapping(roles.get("employee"));
     verify(user).deleteRoleMapping(roles.get("staff"));
-    verify(user).deleteRoleMapping(roles.get("faculty"));
+    verify(user, never()).deleteRoleMapping(roles.get("faculty"));
+  }
+
+  @Test
+  void readsRolesOnceAndOnlyAfterTheAttributesAreWritten() throws Exception {
+    Login login = new Login(UserModel.class, "student@R.7.BA-2.IFB.F10.FHK");
+    // A role that somebody else grants while the attributes are written must be noticed.
+    when(login.user.getRoleMappingsStream()).thenReturn(Stream.of(login.memberRole));
+
+    login.run(new CampusAffiliationMapper());
+
+    InOrder order = inOrder(login.user);
+    order.verify(login.user, atLeastOnce()).setAttribute(anyString(), anyList());
+    order.verify(login.user, times(1)).getRoleMappingsStream();
+    verify(login.user).grantRole(login.studentRole);
+    verify(login.user).deleteRoleMapping(login.memberRole);
+  }
+
+  @Test
+  void leavesCorrectRolesOfUncachedUserAlone() throws Exception {
+    Login login = new Login(UserModel.class, "student@R.7.BA-2.IFB.F10.FHK");
+    when(login.user.getRoleMappingsStream()).thenReturn(Stream.of(login.studentRole));
+
+    login.run(new CampusAffiliationMapper());
+
+    verify(login.user, never()).grantRole(any());
+    verify(login.user, never()).deleteRoleMapping(any());
+    // Mappers that run later must still know that this one is responsible for the role.
+    verify(login.context).addMapperGrantedRole("campus-student");
+  }
+
+  @Test
+  void leavesRoleComparisonToCachedUser() throws Exception {
+    Login login = new Login(CachedUserModel.class, "student@R.7.BA-2.IFB.F10.FHK");
+
+    login.run(new CampusAffiliationMapper());
+
+    verify(login.user, never()).getRoleMappingsStream();
+    verify(login.user).grantRole(login.studentRole);
+    verify(login.user).deleteRoleMapping(login.memberRole);
+  }
+
+  @Test
+  void readsRolesOnceAfterCachedUserWasEvicted() throws Exception {
+    Login login = new Login(CachedUserModel.class, "student@R.7.BA-2.IFB.F10.FHK");
+    when(((CachedUserModel) login.user).isMarkedForEviction()).thenReturn(true);
+    when(login.user.getRoleMappingsStream()).thenReturn(Stream.of(login.studentRole));
+
+    login.run(new CampusAffiliationMapper());
+
+    verify(login.user, times(1)).getRoleMappingsStream();
+    verify(login.user, never()).grantRole(any());
+    verify(login.user, never()).deleteRoleMapping(any());
+  }
+
+  /** Listing the roles of an LDAP user creates missing realm roles. */
+  @ParameterizedTest
+  @CsvSource({"local-id, ldap-provider", "f:storage-provider:alice,"})
+  void neverListsRolesOfFederatedUser(String userId, String federationLink) throws Exception {
+    Login login = new Login(UserModel.class, "student@R.7.BA-2.IFB.F10.FHK");
+    when(login.user.getId()).thenReturn(userId);
+    when(login.user.isFederated()).thenReturn(federationLink != null);
+
+    login.run(new CampusAffiliationMapper());
+
+    verify(login.user, never()).getRoleMappingsStream();
+    verify(login.user).grantRole(login.studentRole);
+    verify(login.user).deleteRoleMapping(login.memberRole);
+  }
+
+  @Test
+  void skipsEqualAttributesOnlyWhileUserIsCached() throws Exception {
+    Map<String, List<String>> attributes = Map.of("campus-semester", List.of("7"));
+    Login cached = new Login(CachedUserModel.class, "student@R.7.BA-2.IFB.F10.FHK");
+    when(cached.user.getAttributes()).thenReturn(attributes);
+    Login evicted = new Login(CachedUserModel.class, "student@R.7.BA-2.IFB.F10.FHK");
+    when(evicted.user.getAttributes()).thenReturn(attributes);
+    when(((CachedUserModel) evicted.user).isMarkedForEviction()).thenReturn(true);
+
+    cached.run(new CampusAffiliationMapper());
+    evicted.run(new CampusAffiliationMapper());
+
+    verify(cached.user, never()).setAttribute(eq("campus-semester"), anyList());
+    verify(cached.user).setAttribute("campus-degree", List.of("BA"));
+    verify(evicted.user).setAttribute("campus-semester", List.of("7"));
+  }
+
+  @Test
+  void stopsRelyingOnTheCacheAsSoonAsAnAttributeWasWritten() throws Exception {
+    Login login = new Login(CachedUserModel.class, "student@R.7.BA-2.IFB.F10.FHK");
+    CachedUserModel user = (CachedUserModel) login.user;
+    when(user.getAttributes())
+        .thenReturn(
+            Map.of("campus-affiliation-type", List.of("student"), "campus-semester", List.of("7")));
+    when(user.getRoleMappingsStream()).thenReturn(Stream.of(login.studentRole));
+    doAnswer(call -> when(user.isMarkedForEviction()).thenReturn(true))
+        .when(user)
+        .setAttribute(eq("campus-degree"), anyList());
+
+    login.run(new CampusAffiliationMapper());
+
+    // Equal and written before the eviction, equal and written after it.
+    verify(user, never()).setAttribute(eq("campus-affiliation-type"), anyList());
+    verify(user).setAttribute("campus-semester", List.of("7"));
+    verify(user, times(1)).getRoleMappingsStream();
+    verify(user, never()).grantRole(any());
+    verify(user, never()).deleteRoleMapping(any());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {UserModel.EMAIL, UserModel.USERNAME})
+  void leavesAttributesThatKeycloakNormalizesToKeycloak(String attribute) throws Exception {
+    Login login = new Login(CachedUserModel.class, "Student@FHK");
+    Map<String, String> config = new HashMap<>(MAPPER_CONFIG);
+    config.put(CampusAffiliationMapper.RAW_USER_ATTRIBUTE, attribute);
+    when(login.mapperModel.getConfig()).thenReturn(config);
+    when(login.user.getAttributes()).thenReturn(Map.of(attribute, List.of("Student@FHK")));
+
+    login.run(new CampusAffiliationMapper());
+
+    verify(login.user).setAttribute(attribute, List.of("Student@FHK"));
+  }
+
+  @Test
+  void keepsRolesThatAnotherMapperGranted() throws Exception {
+    Login login = new Login(UserModel.class, "member@FHK");
+    when(login.user.getRoleMappingsStream()).thenReturn(Stream.of(login.studentRole));
+    when(login.context.hasMapperGrantedRole("campus-student")).thenReturn(true);
+
+    login.run(new CampusAffiliationMapper());
+
+    verify(login.user, never()).deleteRoleMapping(any());
+  }
+
+  @Test
+  void picksUpEditedConfigurationAndSeparatesMapperInstances() throws Exception {
+    CampusAffiliationMapper mapper = new CampusAffiliationMapper();
+    Map<String, String> renamed =
+        Map.of(CampusAffiliationMapper.STUDY_PROGRAM_PATTERNS, "INF|Renamed=(^|\\.)IFB(\\.|$)");
+    String affiliation = "student@R.7.BA-2.IFB.F10.FHK";
+
+    for (String[] step :
+        new String[][] {{"a", "IFB"}, {"b", "INF"}, {"a", "IFB"}, {"b", "INF"}, {"a", "INF"}}) {
+      Login login = new Login(UserModel.class, affiliation);
+      when(login.mapperModel.getId()).thenReturn(step[0]);
+      when(login.mapperModel.getConfig())
+          .thenReturn(step[1].equals("IFB") ? MAPPER_CONFIG : renamed);
+      login.run(mapper);
+      verify(login.user).setAttribute("campus-study-program", List.of(step[1]));
+    }
+  }
+
+  @Test
+  void reusesParsedAffiliationsPerMapperAndOnlyForTheSameValues() throws Exception {
+    CampusAffiliationMapper mapper = new CampusAffiliationMapper();
+    Login login = new Login(UserModel.class, "student@R.7.BA-2.IFB.F10.FHK");
+    IdentityProviderMapperModel secondModel = mock(IdentityProviderMapperModel.class);
+    when(secondModel.getId()).thenReturn("second");
+    when(secondModel.getConfig()).thenReturn(MAPPER_CONFIG);
+    Map<String, Object> sessionAttributes = new HashMap<>();
+    doAnswer(call -> sessionAttributes.put(call.getArgument(0), call.getArgument(1)))
+        .when(login.session)
+        .setAttribute(anyString(), any());
+    when(login.session.getAttribute(anyString()))
+        .thenAnswer(call -> sessionAttributes.get(call.getArgument(0, String.class)));
+
+    // The order in which Keycloak calls two mappers of the same identity provider.
+    for (var model : List.of(login.mapperModel, secondModel)) {
+      mapper.preprocessFederatedIdentity(login.session, login.realm, model, login.context);
+    }
+    for (var model : List.of(login.mapperModel, secondModel)) {
+      mapper.updateBrokeredUser(login.session, login.realm, login.user, model, login.context);
+    }
+    verify(login.session, times(2)).setAttribute(anyString(), any());
+    verify(login.user, times(2)).setAttribute("campus-semester", List.of("7"));
+
+    when(login.context.getContextData())
+        .thenReturn(
+            Map.of(SAMLEndpoint.SAML_ASSERTION, samlAssertion("student@R.8.BA-2.IFB.F10.FHK")));
+    login.run(mapper);
+    verify(login.user).setAttribute("campus-semester", List.of("8"));
+  }
+
+  /** One update of an existing user, with mocks for everything Keycloak provides. */
+  private static final class Login {
+    final KeycloakSession session = mock(KeycloakSession.class);
+    final BrokeredIdentityContext context = mock(BrokeredIdentityContext.class);
+    final IdentityProviderMapperModel mapperModel = mock(IdentityProviderMapperModel.class);
+    final RealmModel realm = mock(RealmModel.class);
+    final RoleModel studentRole = mock(RoleModel.class);
+    final RoleModel memberRole = mock(RoleModel.class);
+    final UserModel user;
+
+    Login(Class<? extends UserModel> userType, String... affiliations) throws Exception {
+      user = mock(userType);
+      when(user.getId()).thenReturn("user-id");
+      when(mapperModel.getId()).thenReturn("mapper");
+      when(mapperModel.getConfig()).thenReturn(MAPPER_CONFIG);
+      when(context.getContextData())
+          .thenReturn(Map.of(SAMLEndpoint.SAML_ASSERTION, samlAssertion(affiliations)));
+      when(studentRole.getId()).thenReturn("student-id");
+      when(memberRole.getId()).thenReturn("member-id");
+      when(realm.getRole("campus-student")).thenReturn(studentRole);
+      when(realm.getRole("campus-member")).thenReturn(memberRole);
+    }
+
+    void run(CampusAffiliationMapper mapper) {
+      mapper.updateBrokeredUser(session, realm, user, mapperModel, context);
+    }
   }
 
   private static void assertBrokerAttributeCanBeDeserialized(List<String> values) {
@@ -153,10 +382,12 @@ class CampusAffiliationMapperTest {
       String specialization)
       throws Exception {
     CampusAffiliationMapper mapper = new CampusAffiliationMapper();
+    KeycloakSession session = mock(KeycloakSession.class);
     BrokeredIdentityContext context = mock(BrokeredIdentityContext.class);
     IdentityProviderMapperModel mapperModel = mock(IdentityProviderMapperModel.class);
     RealmModel realm = mock(RealmModel.class);
     UserModel user = mock(UserModel.class);
+    when(user.getId()).thenReturn("user-id");
     RoleModel studentRole = mock(RoleModel.class);
 
     AssertionType assertion = samlAssertion(rawAffiliation);
@@ -185,7 +416,7 @@ class CampusAffiliationMapperTest {
         .when(user)
         .removeAttribute(anyString());
 
-    mapper.importNewUser(null, realm, user, mapperModel, context);
+    mapper.importNewUser(session, realm, user, mapperModel, context);
 
     Map<String, List<String>> expectedAttributes =
         new HashMap<>(
