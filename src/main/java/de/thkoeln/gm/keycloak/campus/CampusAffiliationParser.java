@@ -1,6 +1,5 @@
 package de.thkoeln.gm.keycloak.campus;
 
-import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
@@ -10,16 +9,14 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+/** Runs on every brokered login, hence the index-based scanning instead of split and regexes. */
 final class CampusAffiliationParser {
 
-  static final Set<String> SUPPORTED_AFFILIATIONS =
-      Set.of("student", "professor", "employee", "staff", "assistant", "member", "faculty");
+  /** A list, so that every node locks the role mappings of a user in the same order. */
+  static final List<String> SUPPORTED_AFFILIATIONS =
+      List.of("student", "professor", "employee", "staff", "assistant", "member", "faculty");
 
-  private static final Pattern DEGREE_PATTERN =
-      Pattern.compile("^(BA|MA)(?:-(\\d+))?$", Pattern.CASE_INSENSITIVE);
-  private static final Pattern SEMESTER_PATTERN =
-      Pattern.compile("^(\\d+|x\\d+)$", Pattern.CASE_INSENSITIVE);
-  private static final Pattern SCOPE_SEPARATOR_PATTERN = Pattern.compile("\\.");
+  private static final int MAX_SEMESTER = 9;
   private static final Pattern STUDY_PROGRAM_RULE_PATTERN =
       Pattern.compile("([^|=]+)\\|([^|=]+)=(.+)");
 
@@ -27,60 +24,50 @@ final class CampusAffiliationParser {
 
   static CampusAffiliationData parse(
       Collection<String> rawValues, List<StudyProgramPattern> studyProgramPatterns) {
-    LinkedHashSet<String> rawAffiliations = new LinkedHashSet<>();
-    LinkedHashSet<String> affiliationTypes = new LinkedHashSet<>();
-    LinkedHashSet<String> studyPrograms = new LinkedHashSet<>();
-    LinkedHashSet<String> studyProgramNames = new LinkedHashSet<>();
-    LinkedHashSet<String> degrees = new LinkedHashSet<>();
-    LinkedHashSet<String> poNumbers = new LinkedHashSet<>();
-    LinkedHashSet<Integer> semesters = new LinkedHashSet<>();
-    LinkedHashSet<String> specializations = new LinkedHashSet<>();
+    Set<String> rawAffiliations = new LinkedHashSet<>();
+    StudentData student = new StudentData();
+    // Only a handful of distinct values are possible, so a list is smaller and faster than a set.
+    List<String> affiliationTypes = new ArrayList<>(4);
 
     for (String rawValue : rawValues) {
       if (rawValue == null || rawValue.isBlank()) {
         continue;
       }
 
-      String normalizedRawValue = rawValue.trim();
-      rawAffiliations.add(normalizedRawValue);
+      String value = rawValue.trim();
+      if (!rawAffiliations.add(value)) {
+        continue;
+      }
 
-      int separator = normalizedRawValue.indexOf('@');
+      int separator = value.indexOf('@');
       if (separator <= 0
-          || separator != normalizedRawValue.lastIndexOf('@')
-          || separator == normalizedRawValue.length() - 1) {
+          || separator == value.length() - 1
+          || value.indexOf('@', separator + 1) >= 0) {
         continue;
       }
 
-      String type = normalizedRawValue.substring(0, separator).trim().toLowerCase(Locale.ROOT);
-      String scope = normalizedRawValue.substring(separator + 1).trim();
-      String[] components = SCOPE_SEPARATOR_PATTERN.split(scope);
-      boolean hasComponent = false;
-      for (int index = 0; index < components.length; index++) {
-        components[index] = components[index].trim();
-        hasComponent |= !components[index].isEmpty();
-      }
-      if (!hasComponent || !SUPPORTED_AFFILIATIONS.contains(type)) {
+      String type = supportedAffiliation(value, separator);
+      if (type == null || !hasComponent(value, separator + 1)) {
         continue;
       }
 
-      affiliationTypes.add(type);
-      if (!"student".equals(type)) {
-        continue;
+      addIfAbsent(affiliationTypes, type);
+      if ("student".equals(type)) {
+        String scope = value.substring(separator + 1).trim();
+        student.addStudyPrograms(scope, studyProgramPatterns);
+        student.addMetadata(scope);
       }
-
-      extractStudyPrograms(scope, studyProgramPatterns, studyPrograms, studyProgramNames);
-      extractStudentMetadata(components, degrees, poNumbers, semesters, specializations);
     }
 
     return new CampusAffiliationData(
         List.copyOf(rawAffiliations),
         List.copyOf(affiliationTypes),
-        List.copyOf(studyPrograms),
-        List.copyOf(studyProgramNames),
-        List.copyOf(degrees),
-        List.copyOf(poNumbers),
-        List.copyOf(semesters),
-        List.copyOf(specializations));
+        List.copyOf(student.studyPrograms),
+        List.copyOf(student.studyProgramNames),
+        List.copyOf(student.degrees),
+        List.copyOf(student.poNumbers),
+        List.copyOf(student.semesters),
+        List.copyOf(student.specializations));
   }
 
   static List<StudyProgramPattern> parseStudyProgramPatterns(String configuration) {
@@ -111,52 +98,133 @@ final class CampusAffiliationParser {
     return List.copyOf(patterns);
   }
 
-  private static void extractStudyPrograms(
-      String scope,
-      List<StudyProgramPattern> patterns,
-      Set<String> studyPrograms,
-      Set<String> studyProgramNames) {
-    for (StudyProgramPattern pattern : patterns) {
-      if (pattern.pattern().matcher(scope).find()) {
-        studyPrograms.add(pattern.code());
-        studyProgramNames.add(pattern.displayName());
+  private static String supportedAffiliation(String value, int separator) {
+    for (String affiliation : SUPPORTED_AFFILIATIONS) {
+      if (affiliation.length() == separator && value.startsWith(affiliation)) {
+        return affiliation;
       }
+    }
+    String type = value.substring(0, separator).trim().toLowerCase(Locale.ROOT);
+    int index = SUPPORTED_AFFILIATIONS.indexOf(type);
+    return index < 0 ? null : SUPPORTED_AFFILIATIONS.get(index);
+  }
+
+  private static boolean hasComponent(String value, int start) {
+    for (int index = start; index < value.length(); index++) {
+      char character = value.charAt(index);
+      if (character > ' ' && character != '.') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static <T> void addIfAbsent(List<T> values, T value) {
+    if (!values.contains(value)) {
+      values.add(value);
     }
   }
 
-  private static void extractStudentMetadata(
-      String[] components,
-      Set<String> degrees,
-      Set<String> poNumbers,
-      Set<Integer> semesters,
-      Set<String> specializations) {
-    for (int index = 0; index < components.length; index++) {
-      String component = components[index];
-      String normalizedComponent = component.toUpperCase(Locale.ROOT);
+  private static final class StudentData {
+    private final Set<String> studyPrograms = new LinkedHashSet<>(4);
+    private final Set<String> studyProgramNames = new LinkedHashSet<>(4);
+    private final Set<String> poNumbers = new LinkedHashSet<>(4);
+    private final List<String> degrees = new ArrayList<>(2);
+    private final List<Integer> semesters = new ArrayList<>(2);
+    private final List<String> specializations = new ArrayList<>(1);
 
-      Matcher degreeMatcher = DEGREE_PATTERN.matcher(component);
-      if (degreeMatcher.matches()) {
-        degrees.add(degreeMatcher.group(1).toUpperCase(Locale.ROOT));
-        if (degreeMatcher.group(2) != null) {
-          poNumbers.add(degreeMatcher.group(2));
-        }
-      }
-
-      if ("SOA".equals(normalizedComponent)) {
-        specializations.add(normalizedComponent);
-      }
-
-      if ("R".equalsIgnoreCase(component) && index + 1 < components.length) {
-        String semester = components[index + 1];
-        if (SEMESTER_PATTERN.matcher(semester).matches()) {
-          semesters.add(normalizeSemester(semester));
+    void addStudyPrograms(String scope, List<StudyProgramPattern> patterns) {
+      for (int index = 0; index < patterns.size(); index++) {
+        StudyProgramPattern pattern = patterns.get(index);
+        if (pattern.matches(scope)) {
+          studyPrograms.add(pattern.code());
+          studyProgramNames.add(pattern.displayName());
         }
       }
     }
-  }
 
-  private static int normalizeSemester(String semester) {
-    String value = semester.regionMatches(true, 0, "x", 0, 1) ? semester.substring(1) : semester;
-    return new BigInteger(value).min(BigInteger.valueOf(9)).intValue();
+    void addMetadata(String scope) {
+      boolean afterSemesterMarker = false;
+      int start = 0;
+      while (start <= scope.length()) {
+        int dot = scope.indexOf('.', start);
+        int next = dot < 0 ? scope.length() : dot;
+        int end = next;
+        while (start < end && scope.charAt(start) <= ' ') {
+          start++;
+        }
+        while (start < end && scope.charAt(end - 1) <= ' ') {
+          end--;
+        }
+
+        addDegree(scope, start, end);
+        if (componentEquals(scope, start, end, "SOA")) {
+          addIfAbsent(specializations, "SOA");
+        }
+        if (afterSemesterMarker) {
+          addSemester(scope, start, end);
+        }
+        afterSemesterMarker = componentEquals(scope, start, end, "R");
+        start = next + 1;
+      }
+    }
+
+    /** Accepts BA, MA, BA-n and MA-n, where n is the PO number. */
+    private void addDegree(String scope, int start, int end) {
+      if (end - start < 2) {
+        return;
+      }
+      char first = scope.charAt(start);
+      char second = scope.charAt(start + 1);
+      boolean bachelor = first == 'B' || first == 'b';
+      boolean master = first == 'M' || first == 'm';
+      if (!(bachelor || master) || (second != 'A' && second != 'a')) {
+        return;
+      }
+
+      int poStart = start + 3;
+      boolean hasPoNumber = end - start > 2;
+      if (hasPoNumber && (scope.charAt(start + 2) != '-' || !isNumber(scope, poStart, end))) {
+        return;
+      }
+      addIfAbsent(degrees, bachelor ? "BA" : "MA");
+      if (hasPoNumber) {
+        poNumbers.add(scope.substring(poStart, end));
+      }
+    }
+
+    /** Accepts n and xn; everything above {@link #MAX_SEMESTER} counts as that semester. */
+    private void addSemester(String scope, int start, int end) {
+      if (componentStartsWithX(scope, start, end)) {
+        start++;
+      }
+      if (!isNumber(scope, start, end)) {
+        return;
+      }
+      int semester = 0;
+      for (int index = start; index < end; index++) {
+        semester = Math.min(MAX_SEMESTER, semester * 10 + scope.charAt(index) - '0');
+      }
+      addIfAbsent(semesters, semester);
+    }
+
+    private static boolean componentStartsWithX(String scope, int start, int end) {
+      return start < end && (scope.charAt(start) == 'x' || scope.charAt(start) == 'X');
+    }
+
+    private static boolean componentEquals(String scope, int start, int end, String expected) {
+      return end - start == expected.length()
+          && scope.regionMatches(true, start, expected, 0, expected.length());
+    }
+
+    private static boolean isNumber(String scope, int start, int end) {
+      for (int index = start; index < end; index++) {
+        char character = scope.charAt(index);
+        if (character < '0' || character > '9') {
+          return false;
+        }
+      }
+      return start < end;
+    }
   }
 }

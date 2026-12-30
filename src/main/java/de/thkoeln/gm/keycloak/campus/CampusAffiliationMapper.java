@@ -1,11 +1,13 @@
 package de.thkoeln.gm.keycloak.campus;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
+import java.util.stream.Collectors;
 import org.jboss.logging.Logger;
 import org.keycloak.broker.provider.AbstractIdentityProviderMapper;
 import org.keycloak.broker.provider.BrokeredIdentityContext;
@@ -19,7 +21,9 @@ import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.RoleModel;
 import org.keycloak.models.UserModel;
+import org.keycloak.models.cache.CachedUserModel;
 import org.keycloak.provider.ProviderConfigProperty;
+import org.keycloak.storage.StorageId;
 
 public final class CampusAffiliationMapper extends AbstractIdentityProviderMapper {
 
@@ -38,7 +42,11 @@ public final class CampusAffiliationMapper extends AbstractIdentityProviderMappe
   private static final Logger LOG = Logger.getLogger(CampusAffiliationMapper.class);
   private static final String[] COMPATIBLE_PROVIDERS = {SAMLIdentityProviderFactory.PROVIDER_ID};
   private static final List<ProviderConfigProperty> CONFIG_PROPERTIES = createConfigProperties();
-  private volatile CachedStudyProgramPatterns cachedStudyProgramPatterns;
+
+  /** Far more than there are mappers; only stops ids of deleted mappers from piling up. */
+  private static final int MAX_CACHED_CONFIGURATIONS = 256;
+
+  private final Map<String, MapperConfiguration> configurations = new ConcurrentHashMap<>();
 
   @Override
   public String getId() {
@@ -82,8 +90,8 @@ public final class CampusAffiliationMapper extends AbstractIdentityProviderMappe
       RealmModel realm,
       IdentityProviderMapperModel mapperModel,
       BrokeredIdentityContext context) {
-    MapperConfiguration configuration = MapperConfiguration.from(mapperModel.getConfig());
-    CampusAffiliationData data = parseContext(context, configuration);
+    MapperConfiguration configuration = configuration(mapperModel);
+    CampusAffiliationData data = parseContext(session, context, configuration);
     writeContextAttributes(context, configuration, data);
   }
 
@@ -94,7 +102,7 @@ public final class CampusAffiliationMapper extends AbstractIdentityProviderMappe
       UserModel user,
       IdentityProviderMapperModel mapperModel,
       BrokeredIdentityContext context) {
-    synchronizeUser(realm, user, mapperModel, context);
+    synchronizeUser(session, realm, user, mapperModel, context);
   }
 
   @Override
@@ -104,45 +112,57 @@ public final class CampusAffiliationMapper extends AbstractIdentityProviderMappe
       UserModel user,
       IdentityProviderMapperModel mapperModel,
       BrokeredIdentityContext context) {
-    synchronizeUser(realm, user, mapperModel, context);
+    synchronizeUser(session, realm, user, mapperModel, context);
   }
 
   private void synchronizeUser(
+      KeycloakSession session,
       RealmModel realm,
       UserModel user,
       IdentityProviderMapperModel mapperModel,
       BrokeredIdentityContext context) {
-    MapperConfiguration configuration = MapperConfiguration.from(mapperModel.getConfig());
-    CampusAffiliationData data = parseContext(context, configuration);
+    MapperConfiguration configuration = configuration(mapperModel);
+    CampusAffiliationData data = parseContext(session, context, configuration);
     writeUserAttributes(user, configuration, data);
     synchronizeRoles(realm, user, context, configuration, data);
   }
 
-  private CampusAffiliationData parseContext(
-      BrokeredIdentityContext context, MapperConfiguration configuration) {
-    List<String> values = findAttributeValues(context, configuration.sourceAttribute());
-    return CampusAffiliationParser.parse(
-        values, studyProgramPatterns(configuration.studyProgramPatterns()));
+  /** Keycloak keeps one mapper object per server, so all realms and logins share this cache. */
+  private MapperConfiguration configuration(IdentityProviderMapperModel mapperModel) {
+    String id = Objects.requireNonNullElse(mapperModel.getId(), "");
+    Map<String, String> config = mapperModel.getConfig();
+    MapperConfiguration cached = configurations.get(id);
+    if (cached != null && cached.isFor(config)) {
+      return cached;
+    }
+
+    MapperConfiguration configuration = new MapperConfiguration(id, config);
+    if (cached == null && configurations.size() >= MAX_CACHED_CONFIGURATIONS) {
+      configurations.clear();
+    }
+    configurations.put(id, configuration);
+    return configuration;
   }
 
-  private List<StudyProgramPattern> studyProgramPatterns(String configuration) {
-    CachedStudyProgramPatterns cached = cachedStudyProgramPatterns;
-    if (cached != null && cached.configuration().equals(configuration)) {
-      return cached.patterns();
+  /**
+   * Keycloak calls the mapper twice in the request of a returning user. The result is handed over
+   * in the session, which ends with the request, and not in the context data, which Keycloak
+   * serializes into the authentication session.
+   */
+  private static CampusAffiliationData parseContext(
+      KeycloakSession session, BrokeredIdentityContext context, MapperConfiguration configuration) {
+    String sessionKey = configuration.parsedAffiliationsKey;
+    List<String> values = findAttributeValues(context, configuration.sourceAttribute);
+    if (session.getAttribute(sessionKey) instanceof ParsedAffiliations parsed
+        && parsed.configuration() == configuration
+        && parsed.values().equals(values)) {
+      return parsed.data();
     }
 
-    List<StudyProgramPattern> patterns;
-    try {
-      patterns = CampusAffiliationParser.parseStudyProgramPatterns(configuration);
-    } catch (IllegalArgumentException exception) {
-      LOG.errorf(
-          exception,
-          "Invalid study program pattern configuration; study programs will not be mapped by %s",
-          PROVIDER_ID);
-      patterns = List.of();
-    }
-    cachedStudyProgramPatterns = new CachedStudyProgramPatterns(configuration, patterns);
-    return patterns;
+    CampusAffiliationData data =
+        CampusAffiliationParser.parse(values, configuration.studyProgramPatterns);
+    session.setAttribute(sessionKey, new ParsedAffiliations(configuration, values, data));
+    return data;
   }
 
   private static List<String> findAttributeValues(
@@ -158,7 +178,7 @@ public final class CampusAffiliationMapper extends AbstractIdentityProviderMappe
       return List.of();
     }
 
-    LinkedHashSet<String> values = new LinkedHashSet<>();
+    List<String> values = new ArrayList<>();
     for (AttributeStatementType statement : statements) {
       for (AttributeStatementType.ASTChoiceType choice : statement.getAttributes()) {
         var attribute = choice.getAttribute();
@@ -169,15 +189,12 @@ public final class CampusAffiliationMapper extends AbstractIdentityProviderMappe
         }
         for (Object value : attribute.getAttributeValue()) {
           if (value != null) {
-            String text = value.toString().trim();
-            if (!text.isEmpty()) {
-              values.add(text);
-            }
+            values.add(value.toString());
           }
         }
       }
     }
-    return List.copyOf(values);
+    return values;
   }
 
   private static void writeContextAttributes(
@@ -204,25 +221,36 @@ public final class CampusAffiliationMapper extends AbstractIdentityProviderMappe
         (name, values) -> {
           if (values.isEmpty()) {
             user.removeAttribute(name);
-          } else {
+          } else if (!isUnchanged(user, name, values)) {
             user.setAttribute(name, values);
           }
         });
+  }
+
+  /**
+   * Keycloak compares as well, but copies and sorts both lists to do so. It also converts emails
+   * and usernames to lower case, so these are always left to Keycloak.
+   */
+  private static boolean isUnchanged(UserModel user, String name, List<String> values) {
+    return isCached(user)
+        && !UserModel.EMAIL.equals(name)
+        && !UserModel.USERNAME.equals(name)
+        && values.equals(user.getAttributes().get(name));
   }
 
   private static void writeAttributes(
       MapperConfiguration configuration,
       CampusAffiliationData data,
       BiConsumer<String, List<String>> writer) {
-    String prefix = configuration.derivedAttributePrefix();
-    writer.accept(configuration.rawUserAttribute(), data.rawAffiliations());
-    writer.accept(prefix + "affiliation-type", data.affiliationTypes());
-    writer.accept(prefix + "study-program", data.studyPrograms());
-    writer.accept(prefix + "study-program-name", data.studyProgramNames());
-    writer.accept(prefix + "degree", data.degrees());
-    writer.accept(prefix + "po", data.poNumbers());
-    writer.accept(prefix + "semester", data.semesters().stream().map(String::valueOf).toList());
-    writer.accept(prefix + "specialization", data.specializations());
+    writer.accept(configuration.rawUserAttribute, data.rawAffiliations());
+    writer.accept(configuration.affiliationTypeAttribute, data.affiliationTypes());
+    writer.accept(configuration.studyProgramAttribute, data.studyPrograms());
+    writer.accept(configuration.studyProgramNameAttribute, data.studyProgramNames());
+    writer.accept(configuration.degreeAttribute, data.degrees());
+    writer.accept(configuration.poAttribute, data.poNumbers());
+    writer.accept(
+        configuration.semesterAttribute, data.semesters().stream().map(String::valueOf).toList());
+    writer.accept(configuration.specializationAttribute, data.specializations());
   }
 
   private static void synchronizeRoles(
@@ -231,8 +259,9 @@ public final class CampusAffiliationMapper extends AbstractIdentityProviderMappe
       BrokeredIdentityContext context,
       MapperConfiguration configuration,
       CampusAffiliationData data) {
-    for (String affiliation : CampusAffiliationParser.SUPPORTED_AFFILIATIONS) {
-      String roleName = configuration.rolePrefix() + affiliation;
+    Set<String> grantedRoleIds = null;
+    for (Map.Entry<String, String> entry : configuration.roleNames) {
+      String roleName = entry.getValue();
       RoleModel role = realm.getRole(roleName);
       if (role == null) {
         LOG.debugf(
@@ -243,13 +272,44 @@ public final class CampusAffiliationMapper extends AbstractIdentityProviderMappe
         continue;
       }
 
-      if (data.affiliationTypes().contains(affiliation)) {
+      boolean expected = data.affiliationTypes().contains(entry.getKey());
+      if (expected) {
         context.addMapperGrantedRole(roleName);
+      }
+      if (checksRolesInDatabase(user)) {
+        if (grantedRoleIds == null) {
+          grantedRoleIds = grantedRoleIds(user);
+        }
+        if (grantedRoleIds.contains(role.getId()) == expected) {
+          continue;
+        }
+      }
+      if (expected) {
         user.grantRole(role);
       } else {
         user.deleteRoleMapping(role);
       }
     }
+  }
+
+  /**
+   * Whether every grant or removal, even one without effect, is a query of its own. A cached user
+   * compares in memory until something is written. Federated users are left alone because listing
+   * their roles has side effects: the LDAP role mapper creates missing realm roles.
+   */
+  private static boolean checksRolesInDatabase(UserModel user) {
+    return !isCached(user) && !user.isFederated() && StorageId.isLocalStorage(user);
+  }
+
+  private static boolean isCached(UserModel user) {
+    return user instanceof CachedUserModel cached && !cached.isMarkedForEviction();
+  }
+
+  private static Set<String> grantedRoleIds(UserModel user) {
+    return user.getRoleMappingsStream()
+        .filter(Objects::nonNull)
+        .map(RoleModel::getId)
+        .collect(Collectors.toSet());
   }
 
   private static List<ProviderConfigProperty> createConfigProperties() {
@@ -298,29 +358,6 @@ public final class CampusAffiliationMapper extends AbstractIdentityProviderMappe
             true));
   }
 
-  record MapperConfiguration(
-      String sourceAttribute,
-      String rawUserAttribute,
-      String derivedAttributePrefix,
-      String rolePrefix,
-      String studyProgramPatterns) {
-
-    static MapperConfiguration from(Map<String, String> config) {
-      return new MapperConfiguration(
-          valueOrDefault(config, SOURCE_ATTRIBUTE, DEFAULT_SOURCE_ATTRIBUTE),
-          valueOrDefault(config, RAW_USER_ATTRIBUTE, DEFAULT_RAW_USER_ATTRIBUTE),
-          valueOrDefault(config, DERIVED_ATTRIBUTE_PREFIX, DEFAULT_ATTRIBUTE_PREFIX),
-          valueOrDefault(config, ROLE_PREFIX, DEFAULT_ROLE_PREFIX),
-          valueOrDefault(config, STUDY_PROGRAM_PATTERNS, ""));
-    }
-
-    private static String valueOrDefault(
-        Map<String, String> config, String key, String defaultValue) {
-      String value = config == null ? null : config.get(key);
-      return value == null || value.isBlank() ? defaultValue : value.trim();
-    }
-  }
-
-  private record CachedStudyProgramPatterns(
-      String configuration, List<StudyProgramPattern> patterns) {}
+  private record ParsedAffiliations(
+      MapperConfiguration configuration, List<String> values, CampusAffiliationData data) {}
 }
